@@ -1,0 +1,916 @@
+-- NOVE · ADANA RP v1.4 | Invisibility Toggle + Silent Tommy AI + 100m Nearest Aimlock + WS 35 + 1.5m Backstep + ESP
+if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
+task.wait(0.15)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    local elapsed = 0
+    repeat
+        task.wait(0.1)
+        elapsed = elapsed + 0.1
+        LocalPlayer = Players.LocalPlayer
+    until LocalPlayer or elapsed >= 8
+end
+if not LocalPlayer then return end
+
+local PlayerGui = LocalPlayer:FindFirstChild("PlayerGui")
+if not PlayerGui then
+    local okPg, pg = pcall(function() return LocalPlayer:WaitForChild("PlayerGui", 8) end)
+    if okPg and pg then PlayerGui = pg end
+end
+if not PlayerGui then return end
+
+local function safeParentGui(guiObj)
+    if not guiObj then return false end
+    local okHu, hu = pcall(function()
+        if type(gethui) == "function" then
+            return gethui()
+        end
+        return nil
+    end)
+    if okHu and hu and typeof(hu) == "Instance" then
+        local okSet = pcall(function()
+            guiObj.Parent = hu
+        end)
+        if okSet and guiObj.Parent == hu then
+            return true
+        end
+    end
+    local okPg = pcall(function()
+        guiObj.Parent = PlayerGui
+    end)
+    return okPg and (guiObj.Parent == PlayerGui)
+end
+
+local function clearOldGuis()
+    local targets = { PlayerGui }
+    pcall(function()
+        if type(gethui) == "function" then
+            local hu = gethui()
+            if hu and typeof(hu) == "Instance" and hu ~= PlayerGui then
+                table.insert(targets, hu)
+            end
+        end
+    end)
+    for _, c in ipairs(targets) do
+        pcall(function()
+            for _, item in ipairs(c:GetChildren()) do
+                if string.find(item.Name, "NOVE_", 1, true) then
+                    pcall(function() item:Destroy() end)
+                end
+            end
+        end)
+    end
+end
+
+clearOldGuis()
+
+-- ==================== AYARLAR & DURUM ====================
+local Settings = {
+    WalkSpeed = 35,
+    AimMaxDist = 100,
+    AimSmoothness = 0.35,
+    BackstepDist = 1.5,
+    BackstepTriggerDist = 8.5,
+    Hue = 28,
+    Accent = Color3.fromRGB(251, 146, 60),
+    AccentSecondary = Color3.fromRGB(239, 68, 68),
+    GlassBase = Color3.fromRGB(15, 19, 33),
+    GlassCard = Color3.fromRGB(22, 28, 46),
+    GlassDark = Color3.fromRGB(11, 15, 26),
+    TrackBg = Color3.fromRGB(38, 46, 74),
+    Text = Color3.fromRGB(248, 250, 252),
+    Muted = Color3.fromRGB(158, 173, 206),
+    EspRed = Color3.fromRGB(239, 68, 68),
+}
+
+local State = {
+    AimlockEnabled = false,
+    WalkSpeedEnabled = true,
+    AutoBackstepEnabled = false,
+    InvisibleEnabled = false,
+    EspEnabled = true,
+    EspFollowTheme = false,
+    TommyAiEnabled = true, -- Gizli olarak her zaman aktif
+}
+
+local themeSubscribers = {}
+local syncHueSliderFn = nil
+local v2PatrolActive = false
+local v2PatrolUntil = 0
+local savedPartTrans = {}
+local savedDecalTrans = {}
+
+local function getActiveEspColor()
+    if State.EspFollowTheme then
+        return Settings.Accent
+    end
+    return Settings.EspRed
+end
+
+local function hueToColor(h)
+    h = ((h % 360) + 360) % 360
+    return Color3.fromHSV(h / 360, 0.88, 0.98)
+end
+
+local function setThemeHue(h)
+    Settings.Hue = math.clamp(math.floor(h + 0.5), 0, 360)
+    Settings.Accent = hueToColor(Settings.Hue)
+    Settings.AccentSecondary = hueToColor((Settings.Hue + 55) % 360)
+    for _, fn in ipairs(themeSubscribers) do
+        pcall(fn, Settings.Accent, Settings.AccentSecondary)
+    end
+end
+
+local function registerTheme(fn)
+    table.insert(themeSubscribers, fn)
+    pcall(fn, Settings.Accent, Settings.AccentSecondary)
+end
+
+local function applyNeonStroke(parent, thickness, transparency)
+    local st = Instance.new("UIStroke", parent)
+    st.Color = Color3.fromRGB(255, 255, 255)
+    st.Thickness = thickness or 1.15
+    st.Transparency = transparency or 0.22
+    local gr = Instance.new("UIGradient", st)
+    gr.Color = ColorSequence.new(Settings.Accent, Settings.AccentSecondary)
+    gr.Rotation = 25
+    registerTheme(function(c1, c2)
+        if gr and gr.Parent then
+            gr.Color = ColorSequence.new(c1, c2)
+        end
+    end)
+    return st
+end
+
+local function getChar(plr)
+    plr = plr or LocalPlayer
+    return plr and plr.Character or nil
+end
+
+local function getHRP(plr)
+    local c = getChar(plr)
+    if not c then return nil end
+    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Torso") or c:FindFirstChild("UpperTorso")
+end
+
+local function getHeadOrHRP(plr)
+    local c = getChar(plr)
+    if not c then return nil end
+    return c:FindFirstChild("Head") or getHRP(plr)
+end
+
+local function getHum(plr)
+    local c = getChar(plr)
+    return c and c:FindFirstChildOfClass("Humanoid") or nil
+end
+
+local function onClick(btn, fn)
+    local last = 0
+    local function fire()
+        if tick() - last < 0.16 then return end
+        last = tick()
+        pcall(fn)
+    end
+    pcall(function() btn.Activated:Connect(fire) end)
+    pcall(function() btn.MouseButton1Click:Connect(fire) end)
+end
+
+-- ==================== GÖRÜNMEZLİK (İSTEMCİ TARAFLI) ====================
+local function applyInvisibility(enable)
+    local char = getChar(LocalPlayer)
+    if not char then return end
+
+    for _, obj in ipairs(char:GetDescendants()) do
+        if string.find(obj.Name, "NOVE_", 1, true) then
+            continue
+        end
+        if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" then
+            if enable then
+                if savedPartTrans[obj] == nil then
+                    savedPartTrans[obj] = obj.Transparency
+                end
+                pcall(function()
+                    obj.Transparency = 1
+                    obj.LocalTransparencyModifier = 1
+                end)
+            else
+                local prev = savedPartTrans[obj]
+                pcall(function()
+                    obj.LocalTransparencyModifier = 0
+                    if prev ~= nil then obj.Transparency = prev end
+                end)
+            end
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            if enable then
+                if savedDecalTrans[obj] == nil then
+                    savedDecalTrans[obj] = obj.Transparency
+                end
+                pcall(function() obj.Transparency = 1 end)
+            else
+                local prev = savedDecalTrans[obj]
+                if prev ~= nil then pcall(function() obj.Transparency = prev end) end
+            end
+        end
+    end
+
+    if not enable then
+        table.clear(savedPartTrans)
+        table.clear(savedDecalTrans)
+    end
+end
+
+LocalPlayer.CharacterAdded:Connect(function()
+    table.clear(savedPartTrans)
+    table.clear(savedDecalTrans)
+    if State.InvisibleEnabled then
+        task.wait(0.25)
+        pcall(applyInvisibility, true)
+    end
+end)
+
+-- ==================== 100m EN YAKIN AIMLOCK ====================
+local function findNearestPlayerInRange(maxDist)
+    local myHRP = getHRP(LocalPlayer)
+    if not myHRP then return nil, nil end
+
+    local bestPlr = nil
+    local bestPart = nil
+    local bestDist = maxDist
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            local hum = getHum(p)
+            local hrp = getHRP(p)
+            local aimPart = getHeadOrHRP(p)
+            if hum and hum.Health > 0 and hrp and aimPart then
+                local d = (myHRP.Position - hrp.Position).Magnitude
+                if d <= maxDist and d < bestDist then
+                    bestDist = d
+                    bestPlr = p
+                    bestPart = aimPart
+                end
+            end
+        end
+    end
+    return bestPlr, bestPart
+end
+
+local function updateAimlock(smoothOverride)
+    if not State.AimlockEnabled then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+
+    local _, targetPart = findNearestPlayerInRange(Settings.AimMaxDist)
+    if not targetPart then return end
+
+    local camPos = cam.CFrame.Position
+    local targetCF = CFrame.lookAt(camPos, targetPart.Position)
+    local alpha = smoothOverride or Settings.AimSmoothness
+    pcall(function()
+        cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
+    end)
+end
+
+-- ==================== WALKSPEED (VARSAYILAN 35) ====================
+local function enforceWalkSpeed()
+    if not State.WalkSpeedEnabled then return end
+    local hum = getHum(LocalPlayer)
+    if hum and hum.Health > 0 and math.abs(hum.WalkSpeed - Settings.WalkSpeed) > 0.1 then
+        pcall(function() hum.WalkSpeed = Settings.WalkSpeed end)
+    end
+end
+
+-- ==================== 1.5m OTO GERİYE KAÇMA ====================
+local lastBackstepTime = 0
+local function updateAutoBackstep()
+    if not State.AutoBackstepEnabled then return end
+    local myHRP = getHRP(LocalPlayer)
+    local myHum = getHum(LocalPlayer)
+    if not myHRP or not myHum or myHum.Health <= 0 then return end
+
+    local nearestDist = math.huge
+    local nearestPos = nil
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            local hum = getHum(p)
+            local hrp = getHRP(p)
+            if hum and hum.Health > 0 and hrp then
+                local d = (myHRP.Position - hrp.Position).Magnitude
+                if d < nearestDist then
+                    nearestDist = d
+                    nearestPos = hrp.Position
+                end
+            end
+        end
+    end
+
+    if nearestPos and nearestDist <= Settings.BackstepTriggerDist and (tick() - lastBackstepTime) >= 0.28 then
+        local awayDir = Vector3.new(myHRP.Position.X - nearestPos.X, 0, myHRP.Position.Z - nearestPos.Z)
+        if awayDir.Magnitude > 0.01 then
+            awayDir = awayDir.Unit
+        else
+            local lookFlat = Vector3.new(-myHRP.CFrame.LookVector.X, 0, -myHRP.CFrame.LookVector.Z)
+            awayDir = lookFlat.Magnitude > 0.01 and lookFlat.Unit or Vector3.new(0, 0, 1)
+        end
+        pcall(function() myHum:MoveTo(myHRP.Position + (awayDir * Settings.BackstepDist)) end)
+        lastBackstepTime = tick()
+    end
+end
+
+-- ==================== AVATAR ESP + İSİM / CAN ====================
+local espMap = {}
+
+local function clearEspFor(plr)
+    local entry = espMap[plr]
+    if not entry then return end
+    pcall(function() if entry.hl and entry.hl.Parent then entry.hl:Destroy() end end)
+    pcall(function() if entry.bb and entry.bb.Parent then entry.bb:Destroy() end end)
+    espMap[plr] = nil
+end
+
+local function clearAllEsp()
+    for plr in pairs(espMap) do clearEspFor(plr) end
+end
+
+local function updateEsp()
+    if not State.EspEnabled then
+        clearAllEsp()
+        return
+    end
+
+    local col = getActiveEspColor()
+    local myHRP = getHRP(LocalPlayer)
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local char = p.Character
+            local hum = getHum(p)
+            local hrp = getHRP(p)
+            if not char or not hum or hum.Health <= 0 or not hrp then
+                clearEspFor(p)
+            else
+                local entry = espMap[p]
+                if not entry then entry = {}; espMap[p] = entry end
+
+                if not entry.hl or not entry.hl.Parent or entry.hl.Adornee ~= char then
+                    pcall(function() if entry.hl then entry.hl:Destroy() end end)
+                    local hl = Instance.new("Highlight")
+                    hl.Name = "NOVE_AdanaESP"
+                    hl.Adornee = char
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    hl.FillColor = col
+                    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                    hl.FillTransparency = 0.45
+                    hl.OutlineTransparency = 0.1
+                    hl.Parent = char
+                    entry.hl = hl
+                else
+                    pcall(function() entry.hl.FillColor = col end)
+                end
+
+                if not entry.bb or not entry.bb.Parent or entry.bb.Adornee ~= hrp then
+                    pcall(function() if entry.bb then entry.bb:Destroy() end end)
+                    local bb = Instance.new("BillboardGui")
+                    bb.Name = "NOVE_AdanaTag"
+                    bb.Adornee = hrp
+                    bb.Size = UDim2.new(0, 175, 0, 26)
+                    bb.StudsOffset = Vector3.new(0, 3.2, 0)
+                    bb.AlwaysOnTop = true
+                    bb.Parent = char
+
+                    local lbl = Instance.new("TextLabel")
+                    lbl.Name = "TagLbl"
+                    lbl.Size = UDim2.fromScale(1, 1)
+                    lbl.BackgroundTransparency = 1
+                    lbl.Font = Enum.Font.GothamBlack
+                    lbl.TextSize = 11
+                    lbl.TextColor3 = col
+                    lbl.TextStrokeTransparency = 0.2
+                    lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+                    lbl.Parent = bb
+                    entry.bb = bb
+                end
+
+                local tagLbl = entry.bb and entry.bb:FindFirstChild("TagLbl")
+                if tagLbl then
+                    tagLbl.TextColor3 = col
+                    local distStr = myHRP and string.format(" [%dm]", math.floor((myHRP.Position - hrp.Position).Magnitude)) or ""
+                    local hpPct = math.floor((hum.Health / math.max(1, hum.MaxHealth)) * 100)
+                    tagLbl.Text = string.format("%s %d%%%s", p.Name, hpPct, distStr)
+                end
+            end
+        end
+    end
+end
+
+Players.PlayerRemoving:Connect(clearEspFor)
+
+-- ==================== GİZLİ TOMMY AI (SESSİZ v2 YEDEK DEVRİYE) ====================
+local function runSilentV2Backup()
+    v2PatrolActive = true
+    v2PatrolUntil = tick() + 6.0
+
+    pcall(function()
+        setThemeHue(Settings.Hue)
+        if syncHueSliderFn then pcall(syncHueSliderFn, Settings.Hue, true) end
+    end)
+
+    local hum = getHum(LocalPlayer)
+    if State.WalkSpeedEnabled and hum and hum.Health > 0 then
+        Settings.WalkSpeed = math.clamp(tonumber(Settings.WalkSpeed) or 35, 16, 120)
+        pcall(function() hum.WalkSpeed = Settings.WalkSpeed end)
+    end
+
+    if State.InvisibleEnabled then
+        pcall(applyInvisibility, true)
+    end
+
+    Settings.AimMaxDist = math.clamp(tonumber(Settings.AimMaxDist) or 100, 15, 100)
+    if State.EspEnabled then
+        clearAllEsp()
+        pcall(updateEsp)
+    end
+end
+
+local function auditSilentTommy()
+    if not State.TommyAiEnabled then return end
+
+    local hasError = false
+    local cam = Workspace.CurrentCamera
+    local hum = getHum(LocalPlayer)
+
+    if State.AimlockEnabled and not cam then hasError = true end
+    if type(Settings.AimMaxDist) ~= "number" or Settings.AimMaxDist < 15 or Settings.AimMaxDist > 100 then
+        Settings.AimMaxDist = 100
+        hasError = true
+    end
+    if State.WalkSpeedEnabled and not hum then hasError = true end
+    if State.WalkSpeedEnabled and hum and hum.Health > 0 and math.abs(hum.WalkSpeed - Settings.WalkSpeed) > 2 then
+        hasError = true
+    end
+    if State.AutoBackstepEnabled and (type(Settings.BackstepDist) ~= "number" or Settings.BackstepDist <= 0) then
+        Settings.BackstepDist = 1.5
+        hasError = true
+    end
+    if State.InvisibleEnabled then
+        local char = getChar(LocalPlayer)
+        local torso = char and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+        if torso and torso.Transparency < 0.9 then
+            hasError = true
+        end
+    end
+    if State.EspEnabled and next(espMap) == nil and #Players:GetPlayers() > 1 then
+        hasError = true
+    end
+    if State.EspFollowTheme and getActiveEspColor() ~= Settings.Accent then
+        hasError = true
+    end
+    if type(Settings.Hue) ~= "number" or Settings.Hue < 0 or Settings.Hue > 360 then
+        Settings.Hue = 28
+        hasError = true
+    end
+    if #themeSubscribers == 0 then
+        hasError = true
+    end
+
+    if hasError then
+        runSilentV2Backup()
+    elseif tick() >= v2PatrolUntil then
+        v2PatrolActive = false
+    end
+end
+
+-- ==================== DÜZENLİ TEK UI / GUI ====================
+local MainGui = Instance.new("ScreenGui")
+MainGui.Name = "NOVE_AdanaRP_v14_UI"
+MainGui.ResetOnSpawn = false
+MainGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+MainGui.IgnoreGuiInset = false
+MainGui.Enabled = true
+safeParentGui(MainGui)
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.new(0, 362, 0, 446)
+Main.Position = UDim2.new(0.5, -181, 0.5, -223)
+Main.BackgroundColor3 = Settings.GlassBase
+Main.BackgroundTransparency = 0.14
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.ClipsDescendants = true
+Main.Parent = MainGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 16)
+applyNeonStroke(Main, 1.4, 0.14)
+
+local mainScale = Instance.new("UIScale", Main)
+pcall(function()
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local vp = cam.ViewportSize
+        local s = 1
+        if vp.X < 740 then s = math.max(0.68, vp.X / 740) end
+        if vp.Y < 520 then s = math.min(s, math.max(0.68, vp.Y / 520)) end
+        mainScale.Scale = s
+    end
+end)
+
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, -16, 0, 48)
+Header.Position = UDim2.new(0, 8, 0, 8)
+Header.BackgroundColor3 = Settings.GlassDark
+Header.BackgroundTransparency = 0.22
+Header.BorderSizePixel = 0
+Header.Active = true
+Header.Parent = Main
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
+applyNeonStroke(Header, 1.1, 0.25)
+
+local BadgeBox = Instance.new("Frame")
+BadgeBox.Size = UDim2.new(0, 34, 0, 34)
+BadgeBox.Position = UDim2.new(0, 8, 0.5, -17)
+BadgeBox.BackgroundColor3 = Settings.Accent
+BadgeBox.BorderSizePixel = 0
+BadgeBox.Parent = Header
+Instance.new("UICorner", BadgeBox).CornerRadius = UDim.new(0, 9)
+registerTheme(function(c1) if BadgeBox and BadgeBox.Parent then BadgeBox.BackgroundColor3 = c1 end end)
+
+local bTxt = Instance.new("TextLabel")
+bTxt.Size = UDim2.fromScale(1, 1)
+bTxt.BackgroundTransparency = 1
+bTxt.Text = "01"
+bTxt.TextColor3 = Color3.fromRGB(10, 14, 24)
+bTxt.Font = Enum.Font.GothamBlack
+bTxt.TextSize = 13
+bTxt.Parent = BadgeBox
+
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.Size = UDim2.new(1, -94, 0, 18)
+TitleLbl.Position = UDim2.new(0, 50, 0, 7)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Text = "NOVE · ADANA RP v1.4"
+TitleLbl.TextColor3 = Settings.Text
+TitleLbl.Font = Enum.Font.GothamBlack
+TitleLbl.TextSize = 13
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+TitleLbl.Parent = Header
+
+local SubLbl = Instance.new("TextLabel")
+SubLbl.Size = UDim2.new(1, -94, 0, 14)
+SubLbl.Position = UDim2.new(0, 50, 0, 26)
+SubLbl.BackgroundTransparency = 1
+SubLbl.Text = "100m Aimlock · WS 35 · ESP"
+SubLbl.TextColor3 = Settings.Accent
+SubLbl.Font = Enum.Font.GothamMedium
+SubLbl.TextSize = 10
+SubLbl.TextXAlignment = Enum.TextXAlignment.Left
+SubLbl.Parent = Header
+registerTheme(function(c1) if SubLbl and SubLbl.Parent then SubLbl.TextColor3 = c1 end end)
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 30, 0, 30)
+MinBtn.Position = UDim2.new(1, -38, 0.5, -15)
+MinBtn.BackgroundColor3 = Settings.GlassCard
+MinBtn.BackgroundTransparency = 0.2
+MinBtn.Text = "−"
+MinBtn.TextColor3 = Settings.Text
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 18
+MinBtn.AutoButtonColor = false
+MinBtn.Parent = Header
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 9)
+applyNeonStroke(MinBtn, 1, 0.3)
+
+local FloatBtn = Instance.new("TextButton")
+FloatBtn.Size = UDim2.new(0, 52, 0, 52)
+FloatBtn.Position = UDim2.new(1, -66, 0, 88)
+FloatBtn.BackgroundColor3 = Settings.Accent
+FloatBtn.BackgroundTransparency = 0.05
+FloatBtn.Text = "01"
+FloatBtn.TextColor3 = Color3.fromRGB(10, 14, 24)
+FloatBtn.Font = Enum.Font.GothamBlack
+FloatBtn.TextSize = 16
+FloatBtn.TextScaled = false
+FloatBtn.TextWrapped = false
+FloatBtn.TextXAlignment = Enum.TextXAlignment.Center
+FloatBtn.TextYAlignment = Enum.TextYAlignment.Center
+FloatBtn.Visible = false
+FloatBtn.AutoButtonColor = false
+FloatBtn.Parent = MainGui
+Instance.new("UICorner", FloatBtn).CornerRadius = UDim.new(0, 14)
+applyNeonStroke(FloatBtn, 1.35, 0.1)
+registerTheme(function(c1) if FloatBtn and FloatBtn.Parent then FloatBtn.BackgroundColor3 = c1 end end)
+
+do
+    local dragging, dragStart, startPos = false, nil, nil
+    Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; dragStart = input.Position; startPos = Main.Position
+            local c; c = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false; if c then c:Disconnect() end end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local d = input.Position - dragStart
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+
+    local fDrag, fStart, fPos, fMoved = false, nil, nil, false
+    FloatBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            fDrag = true; fMoved = false; fStart = input.Position; fPos = FloatBtn.Position
+            local c; c = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then fDrag = false; if c then c:Disconnect() end end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if not fDrag then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local d = input.Position - fStart
+            if math.abs(d.X) > 6 or math.abs(d.Y) > 6 then fMoved = true end
+            FloatBtn.Position = UDim2.new(fPos.X.Scale, fPos.X.Offset + d.X, fPos.Y.Scale, fPos.Y.Offset + d.Y)
+        end
+    end)
+    onClick(FloatBtn, function() if not fMoved then Main.Visible = true; FloatBtn.Visible = false end end)
+    onClick(MinBtn, function() Main.Visible = false; FloatBtn.Visible = true end)
+end
+
+-- ==================== ANA SCROLL MENÜ ====================
+local Body = Instance.new("ScrollingFrame")
+Body.Size = UDim2.new(1, -16, 1, -66)
+Body.Position = UDim2.new(0, 8, 0, 60)
+Body.BackgroundTransparency = 1
+Body.BorderSizePixel = 0
+Body.ScrollBarThickness = 3
+Body.CanvasSize = UDim2.new(0, 0, 0, 0)
+Body.ScrollingDirection = Enum.ScrollingDirection.Y
+Body.Parent = Main
+registerTheme(function(c1) if Body and Body.Parent then Body.ScrollBarImageColor3 = c1 end end)
+
+local layout = Instance.new("UIListLayout", Body)
+layout.Padding = UDim.new(0, 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Body.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 10)
+end)
+
+local function addSectionLabel(text, orderIdx)
+    local sec = Instance.new("TextLabel")
+    sec.Size = UDim2.new(1, -4, 0, 20)
+    sec.BackgroundTransparency = 1
+    sec.Text = string.upper(text)
+    sec.TextColor3 = Settings.Muted
+    sec.Font = Enum.Font.GothamBold
+    sec.TextSize = 10
+    sec.TextXAlignment = Enum.TextXAlignment.Left
+    sec.LayoutOrder = orderIdx
+    sec.Parent = Body
+end
+
+local function addToggle(label, def, orderIdx, cb)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -4, 0, 42)
+    btn.BackgroundColor3 = Settings.GlassCard
+    btn.BackgroundTransparency = 0.22
+    btn.AutoButtonColor = false
+    btn.Text = ""
+    btn.LayoutOrder = orderIdx
+    btn.Parent = Body
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 11)
+    applyNeonStroke(btn, 1.1, 0.22)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -72, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.TextColor3 = Settings.Text
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = btn
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(0, 42, 0, 20)
+    track.Position = UDim2.new(1, -54, 0.5, -10)
+    track.BackgroundColor3 = def and Settings.Accent or Settings.TrackBg
+    track.BorderSizePixel = 0
+    track.Parent = btn
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.Position = def and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local active = def and true or false
+    registerTheme(function(c1)
+        if track and track.Parent and active then track.BackgroundColor3 = c1 end
+    end)
+
+    onClick(btn, function()
+        active = not active
+        TweenService:Create(track, TweenInfo.new(0.14), {BackgroundColor3 = active and Settings.Accent or Settings.TrackBg}):Play()
+        TweenService:Create(knob, TweenInfo.new(0.14), {Position = active and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)}):Play()
+        if cb then pcall(cb, active) end
+    end)
+end
+
+local function addSlider(label, minV, maxV, def, suffix, orderIdx, cb, externalSync)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -4, 0, 52)
+    row.BackgroundColor3 = Settings.GlassCard
+    row.BackgroundTransparency = 0.22
+    row.BorderSizePixel = 0
+    row.LayoutOrder = orderIdx
+    row.Parent = Body
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 11)
+    applyNeonStroke(row, 1.1, 0.22)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -80, 0, 18)
+    lbl.Position = UDim2.new(0, 12, 0, 6)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.TextColor3 = Settings.Text
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local vLbl = Instance.new("TextLabel")
+    vLbl.Size = UDim2.new(0, 62, 0, 18)
+    vLbl.Position = UDim2.new(1, -74, 0, 6)
+    vLbl.BackgroundTransparency = 1
+    vLbl.Text = tostring(def) .. (suffix or "")
+    vLbl.TextColor3 = Settings.Accent
+    vLbl.Font = Enum.Font.GothamBold
+    vLbl.TextSize = 11
+    vLbl.TextXAlignment = Enum.TextXAlignment.Right
+    vLbl.Parent = row
+    registerTheme(function(c1) if vLbl and vLbl.Parent then vLbl.TextColor3 = c1 end end)
+
+    local track = Instance.new("TextButton")
+    track.Size = UDim2.new(1, -24, 0, 6)
+    track.Position = UDim2.new(0, 12, 0, 34)
+    track.BackgroundColor3 = Settings.TrackBg
+    track.AutoButtonColor = false
+    track.Text = ""
+    track.Parent = row
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local r0 = math.clamp((def - minV) / (maxV - minV), 0, 1)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(r0, 0, 1, 0)
+    fill.BackgroundColor3 = Settings.Accent
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+    registerTheme(function(c1) if fill and fill.Parent then fill.BackgroundColor3 = c1 end end)
+
+    local function setV(v, skipCb)
+        v = math.clamp(math.floor(v + 0.5), minV, maxV)
+        fill.Size = UDim2.new((v - minV) / (maxV - minV), 0, 1, 0)
+        vLbl.Text = tostring(v) .. (suffix or "")
+        if not skipCb and cb then pcall(cb, v) end
+    end
+
+    if externalSync then externalSync(setV) end
+
+    local sliding = false
+    local function fromInp(inp)
+        local ap, as = track.AbsolutePosition, track.AbsoluteSize
+        if as.X <= 0 then return end
+        setV(minV + (maxV - minV) * math.clamp((inp.Position.X - ap.X) / as.X, 0, 1), false)
+    end
+    track.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            sliding = true; fromInp(inp)
+            local c; c = inp.Changed:Connect(function() if inp.UserInputState == Enum.UserInputState.End then sliding = false; if c then c:Disconnect() end end end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if sliding and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            fromInp(inp)
+        end
+    end)
+end
+
+-- Bölüm 1: Aimlock & Hareket
+addSectionLabel("Aimlock & Hareket", 1)
+addToggle("Aimlock (100m En Yakın Oyuncu)", State.AimlockEnabled, 2, function(on)
+    State.AimlockEnabled = on
+end)
+addSlider("Aimlock Mesafe Sınırı", 15, 100, Settings.AimMaxDist, "m", 3, function(v)
+    Settings.AimMaxDist = v
+end)
+addToggle("WalkSpeed Aktif (35)", State.WalkSpeedEnabled, 4, function(on)
+    State.WalkSpeedEnabled = on
+    if not on then
+        local hum = getHum(LocalPlayer)
+        if hum then pcall(function() hum.WalkSpeed = 16 end) end
+    end
+end)
+addSlider("WalkSpeed Hızı", 16, 120, Settings.WalkSpeed, "", 5, function(v)
+    Settings.WalkSpeed = v
+end)
+addToggle("Oto Geriye Kaçma (1.5m)", State.AutoBackstepEnabled, 6, function(on)
+    State.AutoBackstepEnabled = on
+end)
+addToggle("Görünmezlik", State.InvisibleEnabled, 7, function(on)
+    State.InvisibleEnabled = on
+    pcall(applyInvisibility, on)
+end)
+
+-- Bölüm 2: ESP
+addSectionLabel("ESP", 8)
+addToggle("Avatar ESP + Can / Mesafe", State.EspEnabled, 9, function(on)
+    State.EspEnabled = on
+    if not on then clearAllEsp() end
+end)
+addToggle("ESP Rengi Tema ile Aynı Olsun", State.EspFollowTheme, 10, function(on)
+    State.EspFollowTheme = on
+end)
+
+-- Bölüm 3: Tema Rengi
+addSectionLabel("Tema Rengi", 11)
+addSlider("Tema Rengi (0–360°)", 0, 360, Settings.Hue, "°", 12, function(h)
+    setThemeHue(h)
+end, function(fn) syncHueSliderFn = fn end)
+
+local colorBar = Instance.new("Frame")
+colorBar.Size = UDim2.new(1, -4, 0, 32)
+colorBar.BackgroundColor3 = Settings.GlassCard
+colorBar.BackgroundTransparency = 0.22
+colorBar.BorderSizePixel = 0
+colorBar.LayoutOrder = 13
+colorBar.Parent = Body
+Instance.new("UICorner", colorBar).CornerRadius = UDim.new(0, 10)
+applyNeonStroke(colorBar, 1.1, 0.22)
+
+local presets = {
+    { hue = 0 },
+    { hue = 28 },
+    { hue = 52 },
+    { hue = 135 },
+    { hue = 188 },
+    { hue = 275 },
+    { hue = 325 },
+}
+
+for idx, pr in ipairs(presets) do
+    local cBtn = Instance.new("TextButton")
+    local count = #presets
+    local wScale = 1 / count
+    cBtn.Size = UDim2.new(wScale, -4, 1, -8)
+    cBtn.Position = UDim2.new((idx - 1) * wScale, 2, 0, 4)
+    cBtn.BackgroundColor3 = hueToColor(pr.hue)
+    cBtn.BorderSizePixel = 0
+    cBtn.Text = ""
+    cBtn.AutoButtonColor = false
+    cBtn.Parent = colorBar
+    Instance.new("UICorner", cBtn).CornerRadius = UDim.new(0, 6)
+    onClick(cBtn, function()
+        setThemeHue(pr.hue)
+        if syncHueSliderFn then pcall(syncHueSliderFn, pr.hue, true) end
+    end)
+end
+
+-- Ana Döngü + Gizli Tommy AI
+local espTick = 0
+local tommyTick = 0
+
+RunService.RenderStepped:Connect(function()
+    local smooth = v2PatrolActive and math.min(1, Settings.AimSmoothness + 0.25) or Settings.AimSmoothness
+    pcall(updateAimlock, smooth)
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+    pcall(enforceWalkSpeed)
+    pcall(updateAutoBackstep)
+
+    espTick = espTick + dt
+    if espTick >= 0.25 then
+        espTick = 0
+        pcall(updateEsp)
+    end
+
+    tommyTick = tommyTick + dt
+    if tommyTick >= 1.0 then
+        tommyTick = 0
+        pcall(auditSilentTommy)
+    end
+end)
